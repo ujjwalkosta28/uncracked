@@ -70,16 +70,20 @@ export interface AISettings {
   provider: "gemini" | "groq" | "openai" | "ollama" | "custom";
   baseUrl: string;
   apiKey: string;
+  apiKeys?: Partial<Record<AISettings["provider"], string>>;
   model: string;
   autoAnalyzeOnAccept: boolean;
+  sessionOnlyKey?: boolean;
 }
 
 export const DEFAULT_SETTINGS: AISettings = {
   provider: "gemini",
   baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
   apiKey: "",
+  apiKeys: {},
   model: "gemini-3.8-flash",
-  autoAnalyzeOnAccept: true,
+  autoAnalyzeOnAccept: false,
+  sessionOnlyKey: false,
 };
 
 export const PROVIDER_PRESETS: Record<

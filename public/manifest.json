@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Uncracked",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Strictly no-code LeetCode mistake analyzer. Capture failed attempts, get vague hints while stuck, and unlock conceptual breakdowns after solving.",
   "permissions": ["storage", "sidePanel", "activeTab", "scripting"],
   "host_permissions": [

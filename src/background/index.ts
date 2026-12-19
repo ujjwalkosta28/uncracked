@@ -11,6 +11,12 @@ import {
   upsertProblem,
 } from "../shared/db";
 import {
+  isLocalhostUrl,
+  isTrustedLeetCodeSender,
+  sanitizeProblemMetaPayload,
+  sanitizeSubmissionPayload,
+} from "../shared/security";
+import {
   DEFAULT_SETTINGS,
   type AISettings,
   type AnalysisRecord,
@@ -34,9 +40,24 @@ import {
 } from "./prompts";
 
 const SETTINGS_KEY = "uncracked_settings";
+const SESSION_KEYS_KEY = "uncracked_session_keys";
 
 // Hold browsed problem metadata in memory only — do NOT list a problem until a real submission arrives.
 const metaCacheBySlug = new Map<string, Partial<ProblemRecord> & { slug: string }>();
+
+async function getSettings(): Promise<AISettings> {
+  const stored = await chrome.storage.local.get(SETTINGS_KEY);
+  const base: AISettings = { ...DEFAULT_SETTINGS, ...(stored[SETTINGS_KEY] || {}) };
+  let keysMap = { ...(base.apiKeys || {}) };
+
+  if (base.sessionOnlyKey && chrome.storage?.session) {
+    const sess = await chrome.storage.session.get(SESSION_KEYS_KEY);
+    keysMap = { ...keysMap, ...(sess?.[SESSION_KEYS_KEY] || {}) };
+  }
+
+  const activeKey = keysMap[base.provider] ?? base.apiKey ?? "";
+  return { ...base, apiKeys: keysMap, apiKey: activeKey };
+}
 
 // Safe launcher: Side Panel in normal browser windows, floating popup in standalone Web App windows
 // (works around Brave/Chromium SIGTRAP crash when opening sidePanel in --app / PWA windows).
@@ -95,11 +116,6 @@ chrome.action.onClicked.addListener(async (tab) => {
   });
 });
 
-async function getSettings(): Promise<AISettings> {
-  const stored = await chrome.storage.local.get(SETTINGS_KEY);
-  return { ...DEFAULT_SETTINGS, ...(stored[SETTINGS_KEY] || {}) };
-}
-
 function notifyUI(problemSlug?: string): void {
   chrome.runtime
     .sendMessage({ type: "DATA_UPDATED", problemSlug } satisfies RuntimeMessage)
@@ -114,9 +130,7 @@ function isAccepted(verdict: string): boolean {
 
 function hasAIConfigured(settings: AISettings): boolean {
   const isLocal =
-    settings.provider === "ollama" ||
-    settings.baseUrl.includes("localhost") ||
-    settings.baseUrl.includes("127.0.0.1");
+    settings.provider === "ollama" || isLocalhostUrl(settings.baseUrl);
   return isLocal || settings.apiKey.trim().length > 0;
 }
 
@@ -283,30 +297,49 @@ async function handleFollowUpChat(
 }
 
 chrome.runtime.onMessage.addListener(
-  (message: RuntimeMessage, _sender, sendResponse) => {
+  (message: RuntimeMessage, sender, sendResponse) => {
     (async () => {
       try {
         switch (message.type) {
           case "PROBLEM_META": {
-            const existing = metaCacheBySlug.get(message.payload.slug);
-            metaCacheBySlug.set(message.payload.slug, {
+            if (!isTrustedLeetCodeSender(sender.tab?.url)) {
+              sendResponse({ ok: false, error: "Untrusted sender." });
+              return;
+            }
+            const cleanMeta = sanitizeProblemMetaPayload(message.payload);
+            if (!cleanMeta) {
+              sendResponse({ ok: false, error: "Invalid problem metadata." });
+              return;
+            }
+            const existing = metaCacheBySlug.get(cleanMeta.slug);
+            metaCacheBySlug.set(cleanMeta.slug, {
               ...existing,
-              ...message.payload,
+              ...cleanMeta,
             });
             // Only enrich the problem in DB if it already exists from a prior submission
-            const stored = await getProblem(message.payload.slug);
+            const stored = await getProblem(cleanMeta.slug);
             if (stored) {
-              await upsertProblem({ ...message.payload, lastActivityAt: stored.lastActivityAt });
-              notifyUI(message.payload.slug);
+              await upsertProblem({ ...cleanMeta, lastActivityAt: stored.lastActivityAt });
+              notifyUI(cleanMeta.slug);
             }
             sendResponse({ ok: true });
             return;
           }
 
-          case "SUBMISSION_CAPTURED":
-            await handleSubmissionCaptured(message.payload);
+          case "SUBMISSION_CAPTURED": {
+            if (!isTrustedLeetCodeSender(sender.tab?.url)) {
+              sendResponse({ ok: false, error: "Untrusted sender." });
+              return;
+            }
+            const cleanSub = sanitizeSubmissionPayload(message.payload);
+            if (!cleanSub) {
+              sendResponse({ ok: false, error: "Invalid submission payload." });
+              return;
+            }
+            await handleSubmissionCaptured(cleanSub);
             sendResponse({ ok: true });
             return;
+          }
 
           case "REQUEST_HINT": {
             const hint = await requestHint(message.problemSlug, message.level);

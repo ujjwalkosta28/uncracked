@@ -1,3 +1,4 @@
+import { isLocalhostUrl, validateEndpointUrl } from "../shared/security";
 import type { AISettings } from "../shared/types";
 import type { PromptPair } from "./prompts";
 
@@ -34,22 +35,25 @@ async function fetchWithTimeout(
  * Works with Google Gemini (OpenAI endpoint), Groq, OpenAI, and local Ollama.
  */
 export async function callLLM(settings: AISettings, prompt: PromptPair): Promise<string> {
+  const endpointCheck = validateEndpointUrl(settings.baseUrl);
+  if (!endpointCheck.valid || !endpointCheck.normalized) {
+    throw new Error(endpointCheck.error || "Invalid AI Base URL.");
+  }
+
   const isLocal =
-    settings.provider === "ollama" ||
-    settings.baseUrl.includes("localhost") ||
-    settings.baseUrl.includes("127.0.0.1");
+    settings.provider === "ollama" || isLocalhostUrl(endpointCheck.normalized);
 
   if (!isLocal && !settings.apiKey.trim()) {
     throw new Error("Add your API key in Uncracked Settings (or switch to local Ollama).");
   }
 
-  const base = settings.baseUrl.replace(/\/+$/, "");
-  const endpoint = `${base}/chat/completions`;
+  const endpoint = `${endpointCheck.normalized}/chat/completions`;
 
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
   };
-  if (settings.apiKey.trim()) {
+  // Never attach cloud API keys to local Ollama requests
+  if (settings.provider !== "ollama" && settings.apiKey.trim()) {
     headers.Authorization = `Bearer ${settings.apiKey.trim()}`;
   }
 
